@@ -8,21 +8,25 @@ from pathlib import Path
 
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "signer"))
+import signer
+from layout import SOCS, get
+
 LK_BASE = 0
 PAGE_SIZE = 0x1000
 CODE_OFFSET = 0x100
 CODE_CAPACITY = 0xEE0
+RESULT_OK = 0x8825EACE
 
 
-def load_lk(path):
+def load_lk(path, soc):
+    layout = get(soc)
     if not path.name.endswith(".tar.md5"):
-        return path.read_bytes()
-    sys.path.insert(0, str(HERE / "signer"))
-    import signer
-    from layout import BY_NAME, LK_IMAGE, LK_PART
-    images = signer._members(path)
-    part = next(item for item in BY_NAME[LK_IMAGE].parts if item.name == LK_PART)
-    return images[LK_IMAGE][part.start:part.end]
+        data = path.read_bytes()
+        layout.verify_lk(data)
+        return data, layout
+    layout, images = signer.load_stock(path, soc)
+    return layout.lk(images), layout
 
 
 def u32(data, offset):
@@ -165,7 +169,7 @@ def parallel(data):
     return candidates[0]
 
 
-def named_fn(data, value, vtable_offset):
+def named_fn(data, value):
     prologue = (0xA9BD7BFD, 0xA90157F6, 0xA9024FF4, 0x910003FD)
     starts = set()
     for ref, _, _ in str_refs(data, value):
@@ -182,11 +186,21 @@ def named_fn(data, value, vtable_offset):
     if len(starts) != 1:
         raise RuntimeError(f"{value.decode()} funcs: {starts}")
     start = starts.pop()
-    load = 0xF9400008 | ((vtable_offset // 8) << 10)
-    body = [u32(data, offset) for offset in range(start, min(len(data), start + 0x100), 4)]
-    if load not in body or 0xD63F0100 not in body:
+    calls = []
+    end = min(len(data), start + 0x100)
+    for offset in range(start, end - 4, 4):
+        load = u32(data, offset)
+        if load & 0xFFC003E0 != 0xF9400000:
+            continue
+        reg = load & 31
+        call = 0xD63F0000 | (reg << 5)
+        if any(u32(data, at) == call
+               for at in range(offset + 4, min(end, offset + 0x30), 4)):
+            calls.append(((load >> 10) & 0xFFF) * 8)
+    calls = sorted(set(calls))
+    if len(calls) != 1:
         raise RuntimeError(f"{value.decode()} vtable")
-    return LK_BASE + start
+    return LK_BASE + start, calls[0]
 
 
 def io_shift(data, target):
@@ -476,11 +490,10 @@ def screen_fns(data):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("image", type=Path)
+    ap.add_argument("--soc", required=True, choices=SOCS)
     a = ap.parse_args()
     path = a.image.resolve()
-    data = load_lk(path)
-    if b"s5e8825\0" not in data:
-        raise RuntimeError("image is not an S5E8825 LK build")
+    data, layout = load_lk(path, a.soc)
 
     global LK_BASE
     LK_BASE, _, bss_lo, bss_hi = image_map(data)
@@ -531,13 +544,19 @@ def main():
             code + CODE_CAPACITY > code_base + PAGE_SIZE or
             reserve >= par_slot or pit <= pack):
         raise RuntimeError("invalid loader memory layout")
-    bread = named_fn(data, b"blk_bread", 168)
-    bwrite = named_fn(data, b"blk_bwrite", 176)
+    bread, read_slot = named_fn(data, b"blk_bread")
+    bwrite, write_slot = named_fn(data, b"blk_bwrite")
+    if write_slot != read_slot + 8:
+        raise RuntimeError("block I/O vtable")
     shift = io_shift(data, bread)
     sha256 = sha256_fn(data)
     cursor, screen, update = screen_fns(data)
+    soc_id = int(layout.soc[3:])
 
     (HERE / "offsets.py").write_text(
+        f"SOC = {layout.soc!r}\n"
+        f"SOC_ID = {soc_id}\n"
+        f"RESULT_OK = {RESULT_OK:#x}\n"
         f"BLOCK = {block:#x}\n"
         f"CB_OFF = {cb_off:#x}\n"
         f"OUT_BASE = {out_base:#x}\n"
@@ -569,6 +588,8 @@ def main():
         encoding="utf-8",
     )
     loader_profile = (
+        f"#define LOADER_SOC_ID {soc_id}U\n"
+        f"#define RESULT_OK {RESULT_OK:#x}U\n"
         f"#define SEND_CALLBACK {callback:#x}ULL\n"
         f"#define SEND_CALLBACK_DEFAULT {send:#x}ULL\n"
         f"#define BLK_BREAD {bread:#x}ULL\n"
@@ -612,11 +633,14 @@ def main():
         encoding="utf-8",
     )
     print(
-        f"{path} {hashlib.sha256(data).hexdigest()} base={LK_BASE:#x} "
+        f"{layout.soc}: {path} {hashlib.sha256(data).hexdigest()} base={LK_BASE:#x} "
         f"in={in_base:#x} pack={pack:#x} code={code:#x} out={out_base:#x} "
         f"write={write:#x} cb={callback:#x} walk={walk:#x}"
     )
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        raise SystemExit(f"error: {exc}")

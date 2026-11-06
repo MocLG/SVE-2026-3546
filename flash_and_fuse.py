@@ -24,13 +24,14 @@ from offsets import (
     PAR_SLOT,
     REPLY_ADDR,
     RESERVE,
+    RESULT_OK,
+    SOC,
     WALK_LEN,
     WRITE_ADDR,
 )
 
 ROOT = Path(__file__).resolve().parent
 PIT_ENT = 0x84
-MARK = 0x8825EACE
 
 
 def pkt(op, sub=0, args=()):
@@ -184,7 +185,7 @@ def run(code_path, bundle_path):
         print(f"trigger {WRITE_ADDR:#x}", flush=True)
         start = time.monotonic()
         ret = put_comp(dev, len(ctl), boot, bytes(ctl), 600000)
-        if ret != MARK:
+        if ret != RESULT_OK:
             raise RuntimeError(f"loader {ret:#x}")
         print(f"done {time.monotonic() - start:.1f}s", flush=True)
     finally:
@@ -196,9 +197,12 @@ def run(code_path, bundle_path):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--soc", required=True, choices=("s5e8825", "s5e9925"))
     ap.add_argument("code", type=Path, nargs="?", default=ROOT / "loader.bin")
     ap.add_argument("--bundle", type=Path, default=ROOT / "loader/bundle.bin")
     args = ap.parse_args()
+    if args.soc != SOC:
+        raise ValueError(f"generated loader is for {SOC}, not {args.soc}")
     run(args.code.resolve(), args.bundle.resolve())
 
 
