@@ -6,7 +6,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOCS = ("s5e8825", "s5e9925")
-PROFILE_KEYS = {"soc", "signing", "key_image", "vbmeta_image", "lk", "images"}
+PROFILE_KEYS = {
+    "soc", "signing", "key_image", "vbmeta_image", "lk", "loader", "images",
+}
 SIGNING_KEYS = {
     "codesigner_type", "st2_tee_key", "st2_ree_key",
     "avb_private_key", "avb_public_key",
@@ -52,6 +54,7 @@ class Layout:
     vbmeta_image: str
     lk_image: str
     lk_part: str
+    code_area: str
     images: tuple[Image, ...]
 
     @property
@@ -107,8 +110,11 @@ def load(path: Path) -> Layout:
         raise ValueError(f"{path}: invalid SoC name")
     layout = Layout(
         soc, int(raw["signing"]["codesigner_type"]), raw["key_image"],
-        raw["vbmeta_image"], raw["lk"]["image"], raw["lk"]["part"], images,
+        raw["vbmeta_image"], raw["lk"]["image"], raw["lk"]["part"],
+        raw["loader"]["code_area"], images,
     )
+    if layout.code_area not in ("download", "lk_head"):
+        raise ValueError(f"{path}: invalid loader code area")
     if not {layout.key_image, layout.vbmeta_image, layout.lk_image} <= layout.names:
         raise ValueError(f"{path}: missing primary image")
     lk_parts = [part for part in layout.by_name[layout.lk_image].parts

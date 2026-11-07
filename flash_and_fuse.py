@@ -15,10 +15,12 @@ from offsets import (
     BLOCK,
     CB_OFF,
     CODE_ADDR,
+    CODE_IN_SLOT,
     CODE_MAX,
     CODE_OFF,
     CODE_SLOT,
     CTL_LEN,
+    OUT_BASE,
     PACK_MAX,
     PACK_SLOT,
     PAR_SLOT,
@@ -137,6 +139,18 @@ def load_bundle(path):
     return data
 
 
+def walk(dev, dst, left, done, total, mark):
+    while left:
+        size = min(left, BLOCK)
+        put_comp(dev, size, dst)
+        left -= size
+        done += size
+        if done >= mark or done == total:
+            print(f"walk {done:#x}/{total:#x}", flush=True)
+            mark = done + 0x4000000
+    return done, mark
+
+
 def run(code_path, bundle_path):
     code = code_path.read_bytes()
     bundle = load_bundle(bundle_path)
@@ -163,21 +177,25 @@ def run(code_path, bundle_path):
                     bytes(RESERVE) + bundle)
             else:
                 put(dev, 1, scratch, 1)
-        put(dev, CODE_OFF + len(code), boot, 0, bytes(CODE_OFF) + code)
+        if CODE_IN_SLOT:
+            put(dev, CODE_OFF + len(code), boot, 0, bytes(CODE_OFF) + code)
+        else:
+            put(dev, 1, boot, 0)
         put(dev, 1, scratch, 1)
 
         cmd(dev, 100, 5, (8,))
         cmd(dev, 102, 5)
-        left = WALK_LEN
+        done = 0
         mark = 0x4000000
-        while left:
-            size = min(left, BLOCK)
-            put_comp(dev, size, scratch)
-            left -= size
-            done = WALK_LEN - left
-            if done >= mark or not left:
-                print(f"walk {done:#x}/{WALK_LEN:#x}", flush=True)
-                mark = done + 0x4000000
+        if not CODE_IN_SLOT:
+            done, mark = walk(
+                dev, scratch, CODE_ADDR - OUT_BASE, done, WALK_LEN, mark
+            )
+            print(f"load {CODE_ADDR:#x}", flush=True)
+            if put_comp(dev, len(code), scratch, code):
+                raise RuntimeError("loader write")
+            done += len(code)
+        walk(dev, scratch, WALK_LEN - done, done, WALK_LEN, mark)
 
         ctl = bytearray(CTL_LEN)
         struct.pack_into("<Q", ctl, 0, REPLY_ADDR)

@@ -17,6 +17,7 @@ LK_BASE = 0
 PAGE_SIZE = 0x1000
 CODE_OFFSET = 0x100
 CODE_CAPACITY = 0xEE0
+CODE_ALIGN = 0x40
 RESULT_OK = 0x8825EACE
 
 
@@ -43,6 +44,16 @@ def find_all(data, pattern):
         matches.append(offset)
         start = offset + 1
     return matches
+
+
+def head_space(data):
+    start = PAGE_SIZE
+    while start and data[start - 1] == 0:
+        start -= 1
+    start = (start + CODE_ALIGN - 1) & -CODE_ALIGN
+    if start < 4 or PAGE_SIZE - start < CODE_CAPACITY:
+        raise RuntimeError("LK head has no loader space")
+    return LK_BASE + start, start
 
 
 def unique(data, pattern, label):
@@ -507,7 +518,8 @@ def main():
         ent = struct.unpack_from("<5Q", data, off)
         if ent[1] == in_base and ent[2] >= in_base + in_total and ent[3] == in_base:
             maps.append(ent)
-    if len(maps) != 1 or maps[0][4] & ((1 << 53) | (1 << 54)):
+    if (layout.code_area == "download" and
+            (len(maps) != 1 or maps[0][4] & ((1 << 53) | (1 << 54)))):
         raise RuntimeError("payload staging area is not executable")
 
     slots = in_total // in_slot
@@ -523,7 +535,15 @@ def main():
     code_slot = slots - 1
     pack_slot = code_slot - 1
     code_base = in_base + code_slot * in_slot
-    code = code_base + CODE_OFFSET
+    if layout.code_area == "download":
+        code = code_base + CODE_OFFSET
+        code_off = CODE_OFFSET
+        code_cap = CODE_CAPACITY
+        code_in_slot = True
+    else:
+        code, code_off = head_space(data)
+        code_cap = PAGE_SIZE - code_off
+        code_in_slot = False
     reserve = block
     pack_base = in_base + pack_slot * in_slot
     pack = pack_base + reserve
@@ -533,6 +553,8 @@ def main():
     walk = write - out_base
     if not 0 < walk < 1 << 32:
         raise RuntimeError("USB callback is outside the accumulator walk")
+    if not code_in_slot and not out_base < code < write:
+        raise RuntimeError("LK loader space is outside the accumulator walk")
     if not bss_lo < callback < bss_hi:
         raise RuntimeError("USB callback is outside LK BSS")
     code_end = in_base + (code_slot + 1) * in_slot
@@ -540,8 +562,9 @@ def main():
     work = pack_base + in_slot - 4 * PAGE_SIZE
     pit = work - 4 * PAGE_SIZE
     pack_cap = min(pit - pack, par_slot - reserve)
+    code_limit = code_base + PAGE_SIZE if code_in_slot else LK_BASE + PAGE_SIZE
     if (reply_buf + 8 > code_end or pack_cap <= 0 or
-            code + CODE_CAPACITY > code_base + PAGE_SIZE or
+            code + code_cap > code_limit or
             reserve >= par_slot or pit <= pack):
         raise RuntimeError("invalid loader memory layout")
     bread, read_slot = named_fn(data, b"blk_bread")
@@ -562,9 +585,10 @@ def main():
         f"OUT_BASE = {out_base:#x}\n"
         f"CTL_LEN = {ctl_len:#x}\n"
         f"WALK_LEN = {walk:#x}\n"
-        f"CODE_OFF = {CODE_OFFSET:#x}\n"
+        f"CODE_IN_SLOT = {code_in_slot!r}\n"
+        f"CODE_OFF = {code_off:#x}\n"
         f"CODE_ADDR = {code:#x}\n"
-        f"CODE_MAX = {CODE_CAPACITY:#x}\n"
+        f"CODE_MAX = {code_cap:#x}\n"
         f"PACK_SLOT = {pack_slot}\n"
         f"RESERVE = {reserve:#x}\n"
         f"PACK_ADDR = {pack:#x}\n"
@@ -608,10 +632,10 @@ def main():
         f"#define LZMA_WORKSPACE_ADDRESS {work:#x}ULL\n"
         f"#define LZMA_WORKSPACE_CAPACITY {PAGE_SIZE * 4:#x}U\n"
         f"#define CODE_ADDRESS {code:#x}ULL\n"
-        f"#define CODE_CAPACITY {CODE_CAPACITY:#x}U\n"
+        f"#define CODE_CAPACITY {code_cap:#x}U\n"
         f"#define BUNDLE_ADDRESS {pack:#x}ULL\n"
         f"#define BUNDLE_CAPACITY {pack_cap:#x}U\n"
-        f"#define PAYLOAD_CAPACITY {CODE_CAPACITY:#x}U\n"
+        f"#define PAYLOAD_CAPACITY {code_cap:#x}U\n"
     )
     (HERE / "loader_profile.h").write_text(
         loader_profile,
@@ -625,7 +649,7 @@ def main():
         "    __code_start = .;\n"
         "    .code : { KEEP(*(.text.entry)) KEEP(*(.text.keep)) *(.text*) *(.rodata*) *(.data*) }\n"
         "    __code_end = .;\n"
-        f"    ASSERT(__code_end - __code_start <= {CODE_CAPACITY:#x}, \"code exceeds {CODE_CAPACITY} bytes\")\n"
+        f"    ASSERT(__code_end - __code_start <= {code_cap:#x}, \"code exceeds {code_cap} bytes\")\n"
         "    .bss (NOLOAD) : { *(.bss*) *(COMMON) }\n"
         "    ASSERT(SIZEOF(.bss) == 0, \"payload must not use BSS\")\n"
         "    /DISCARD/ : { *(.comment*) *(.note*) *(.eh_frame*) }\n"

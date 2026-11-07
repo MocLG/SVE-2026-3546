@@ -13,6 +13,9 @@
     "image": "sboot.bin",
     "part": "lk.bin"
   },
+  "loader": {
+    "code_area": "lk_head"
+  },
   "images": [
     {
       "name": "fld.bin",
