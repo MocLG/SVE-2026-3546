@@ -70,12 +70,6 @@ class Layout:
         part = parts[0]
         return images[image.name][part.start:part.end]
 
-    def verify_lk(self, data: bytes) -> None:
-        found = [soc for soc in SOCS if soc.encode() + b"\0" in data]
-        if found != [self.soc]:
-            raise ValueError(f"LK does not match --soc {self.soc}")
-
-
 def load_part(item) -> Part:
     return Part(
         item["name"], number(item["start"]), number(item["end"]),

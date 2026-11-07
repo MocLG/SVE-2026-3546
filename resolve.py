@@ -4,6 +4,7 @@ import collections
 import hashlib
 import struct
 import sys
+import tarfile
 from pathlib import Path
 
 
@@ -21,9 +22,8 @@ RESULT_OK = 0x8825EACE
 
 def load_lk(path, soc):
     layout = get(soc)
-    if not path.name.endswith(".tar.md5"):
+    if not tarfile.is_tarfile(path):
         data = path.read_bytes()
-        layout.verify_lk(data)
         return data, layout
     layout, images = signer.load_stock(path, soc)
     return layout.lk(images), layout

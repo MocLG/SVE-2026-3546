@@ -47,6 +47,8 @@ def out_path(path: Path, suffix: str) -> Path:
     name = path.name
     if name.endswith(".tar.md5"):
         return path.with_name(f"{name[:-8]}{suffix}.tar.md5")
+    if name.endswith(".tar"):
+        return path.with_name(f"{name[:-4]}{suffix}.tar.md5")
     return path.with_name(f"{path.stem}{suffix}{path.suffix}")
 
 

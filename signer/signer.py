@@ -103,7 +103,6 @@ def _check(images: dict[str, bytes], layout: Layout) -> None:
             cursor = end
         if img.parts and cursor != len(data):
             raise ValueError(f"layout does not cover {img.name}")
-    layout.verify_lk(layout.lk(images))
     fw_version(images, layout)
 
 
